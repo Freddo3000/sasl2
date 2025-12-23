@@ -1,6 +1,8 @@
+extern crate core;
+
 pub mod callback;
-mod client;
-mod server;
+pub mod client;
+pub mod server;
 pub mod utils;
 
 use num_enum::TryFromPrimitive;

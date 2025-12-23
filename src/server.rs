@@ -1,23 +1,41 @@
+use core::slice;
 use crate::callback::SaslCallback;
 use crate::{SaslOutcome, SaslStatus, SaslUsage};
 use num_enum::TryFromPrimitive;
 use sasl2_sys::prelude::*;
 use std::ffi::{c_char, CStr, CString};
 use std::ptr;
-use std::ptr::{null, null_mut};
+use std::sync::{Arc, Once, OnceLock};
+use crate::utils::nul_terminated;
+
+static SASL_SERVER: OnceLock<Arc<SaslServer>> = OnceLock::new();
 
 pub struct SaslServer {
     name: CString,
 }
 impl SaslServer {
-    pub fn new(callbacks: &dyn SaslCallback, appname: &str) -> Result<Self, SaslStatus> {
+    pub fn new(callbacks: &dyn SaslCallback, appname: &str) -> Result<Option<Arc<Self>>, SaslStatus> {
+        if SASL_SERVER.get().is_some() {
+            return Ok(None);
+        }
+
         let name = CString::new(appname).unwrap();
-        let res = unsafe { sasl_server_init(null(), name.as_ptr()) };
+        let res = unsafe { sasl_server_init(ptr::null(), name.as_ptr()) };
 
         match SaslStatus::try_from_primitive(res as isize).expect("invalid SASL outcome") {
-            SaslStatus::Ok => Ok(Self { name }),
+            SaslStatus::Ok => Ok(Some(SASL_SERVER.get_or_init(|| {
+                Arc::new(SaslServer { name })
+            }).to_owned())),
             e => Err(e),
         }
+    }
+
+    pub fn get() -> Option<Arc<SaslServer>> {
+        SASL_SERVER.get().map(|s| s.to_owned())
+    }
+
+    pub fn done() -> Result<(), SaslOutcome> {
+        Arc::d
     }
 
     /// Initialize a new SASL connection.
@@ -54,11 +72,11 @@ impl SaslServer {
         let res = unsafe {
             sasl_server_new(
                 service.as_ptr(),
-                fqdn.as_ref().map(|s| s.as_ptr()).unwrap_or(null()),
-                realm.as_ref().map(|s| s.as_ptr()).unwrap_or(null()),
-                local_ip.as_ref().map(|s| s.as_ptr()).unwrap_or(null()),
-                remote_ip.as_ref().map(|s| s.as_ptr()).unwrap_or(null()),
-                null(),
+                fqdn.as_ref().map(|s| s.as_ptr()).unwrap_or(ptr::null()),
+                realm.as_ref().map(|s| s.as_ptr()).unwrap_or(ptr::null()),
+                local_ip.as_ref().map(|s| s.as_ptr()).unwrap_or(ptr::null()),
+                remote_ip.as_ref().map(|s| s.as_ptr()).unwrap_or(ptr::null()),
+                ptr::null(),
                 flags.unwrap_or_default().bits() as u32,
                 &mut conn as *mut *mut sasl_conn_t,
             )
@@ -95,6 +113,13 @@ pub struct SaslServerConn<'a> {
     local_ip: Option<CString>,
     remote_ip: Option<CString>,
 }
+impl Drop for SaslServerConn<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            sasl_dispose(&mut self.conn);
+        }
+    }
+}
 impl SaslServerConn<'_> {
     pub fn get_service(&self) -> String {
         self.service.to_string_lossy().to_string()
@@ -121,51 +146,97 @@ impl SaslServerConn<'_> {
         prefix: &str,
         sep: &str,
         suffix: &str,
-    ) -> Result<Option<String>, SaslStatus> {
+    ) -> Result<Option<(String, usize)>, SaslStatus> {
         let user = user.map(|s| CString::new(s).unwrap());
         let prefix = CString::new(prefix).unwrap();
         let sep = CString::new(sep).unwrap();
         let suffix = CString::new(suffix).unwrap();
 
         let mut res:  *const c_char = ptr::null_mut();
+        let mut plen = ptr::null_mut();
+        let mut pcount = ptr::null_mut();
 
-        let code = unsafe {sasl_listmech(
-            self.conn,
-            user.map(|s| s.as_ptr()).unwrap_or(null()),
-            prefix.as_ptr(),
-            sep.as_ptr(),
-            suffix.as_ptr(),
-            &mut res as *mut *const c_char,
-            null_mut(),
-            null_mut()
-        )};
+        let (code, res, count) = unsafe {
+            let code = sasl_listmech(
+                self.conn,
+                user.map(|s| s.as_ptr()).unwrap_or(ptr::null()),
+                prefix.as_ptr(),
+                sep.as_ptr(),
+                suffix.as_ptr(),
+                &mut res as *mut *const c_char,
+                *&mut plen,
+                *&mut pcount
+            );
+            let res = if plen.is_null() {
+                CStr::from_ptr(res).to_string_lossy().to_string()
+            } else {
+                let s: &[u8] = slice::from_raw_parts(res as *mut u8, plen as usize + 1);
+                CStr::from_bytes_with_nul_unchecked(s).to_string_lossy().to_string()
+            };
+
+            (code, res, pcount as usize)
+        };
+
 
         match SaslStatus::try_from_primitive(code as isize).expect("invalid SASL outcome") {
-            SaslStatus::Ok => Ok(unsafe {Some(CStr::from_ptr(res).to_string_lossy().to_string())}),
+            SaslStatus::Ok => Ok(Some((res, count))),
             SaslStatus::NoMech => Ok(None),
             e => Err(e),
         }
     }
 
-    pub fn start(&self, mech: &str, data: Option<Vec<u8>>) -> SaslOutcome {
+    pub fn start(&self, mech: &str, data: Option<&Vec<u8>>) -> SaslOutcome {
         let mech = CString::new(mech).unwrap();
-        let data = data.map(|d| CString::new(d).expect("invalid UTF-8"));
-        let data_len = data.as_ref().map_or(0, |d| d.as_bytes().len() as u32);
+        let data = data.map(|d| nul_terminated(&d));
+
+        let (data_len, data_ptr) = data
+            .map(|d| (d.len(), d.as_ptr()))
+            .unwrap_or((0, ptr::null()));
         let mut out: *const c_char = ptr::null();
         let mut out_len: u32 = 0;
 
         let code = unsafe {sasl_server_start(
             self.conn,
             mech.as_ptr(),
-            data.map_or(null_mut(), |v| v.as_ptr()),
-            data_len,
+            data_ptr as *const c_char,
+            data_len as u32,
             &mut out as *mut *const c_char,
             &mut out_len as *mut u32
         )};
 
         match SaslStatus::try_from_primitive(code as isize).expect("invalid SASL outcome") {
-            SaslStatus::Ok => SaslOutcome::Ok(Some(unsafe {Vec::from_raw_parts(out as *mut u8, out_len as usize, out_len as usize)})),
-            SaslStatus::Continue => SaslOutcome::Continue(unsafe {Vec::from_raw_parts(out as *mut u8, out_len as usize, out_len as usize)}),
+            SaslStatus::Ok => SaslOutcome::Ok(Some(unsafe {
+                std::slice::from_raw_parts(out as *const u8, out_len as usize).to_vec()
+            })),
+            SaslStatus::Continue => SaslOutcome::Continue(unsafe {
+                std::slice::from_raw_parts(out as *const u8, out_len as usize).to_vec()
+            }),
+            e => SaslOutcome::Error(e),
+        }
+    }
+
+    pub fn step(&self, data: &Vec<u8>) -> SaslOutcome {
+        let data = nul_terminated(data);
+        let data_len = data.len();
+        let data_ptr = data.as_ptr() as *const c_char;
+        let mut out: *const c_char = ptr::null();
+        let mut out_len: u32 = 0;
+        let code = unsafe {
+            sasl_server_step(
+                self.conn,
+                data_ptr,
+                data_len as u32,
+                &mut out as *mut *const c_char,
+                &mut out_len as *mut u32)
+        };
+
+        match SaslStatus::try_from_primitive(code as isize).expect("invalid SASL outcome") {
+            SaslStatus::Ok => SaslOutcome::Ok(Some(unsafe {
+                std::slice::from_raw_parts(out as *const u8, out_len as usize).to_vec()
+            })),
+            SaslStatus::Continue => SaslOutcome::Continue(unsafe {
+                std::slice::from_raw_parts(out as *const u8, out_len as usize).to_vec()
+            }),
             e => SaslOutcome::Error(e),
         }
     }
@@ -184,7 +255,9 @@ mod tests {
         }
         // Make sure the server is dropped before the next test.
 
-        let server = SaslServer::new(&DummySaslCallback, "test").unwrap();
+        let server = SaslServer::new(&DummySaslCallback, "test")
+            .unwrap()
+            .unwrap();
         server.new_conn(
             "test",
             None,

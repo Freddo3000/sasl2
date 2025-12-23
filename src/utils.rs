@@ -47,6 +47,17 @@ pub fn sasl_version_info() -> (String, String, isize, isize, isize, isize) {
     )
 }
 
+pub(crate) fn nul_terminated(data: &[u8]) -> Vec<u8> {
+    if data.last() == Some(&0) {
+        return data.to_vec()
+    }
+
+    let mut buf = Vec::with_capacity(data.len() + 1);
+    buf.extend_from_slice(data);
+    buf.push(0);
+    buf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
