@@ -1,0 +1,9 @@
+[package]
+name = "sasl2"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+sasl2-sys = "~0.1"
+bitflags = "~2.10"
+num_enum = "~0.7"
