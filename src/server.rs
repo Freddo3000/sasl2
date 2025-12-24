@@ -5,28 +5,42 @@ use num_enum::TryFromPrimitive;
 use sasl2_sys::prelude::*;
 use std::ffi::{c_char, CStr, CString};
 use std::ptr;
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, Once, OnceLock, RwLock};
 use crate::utils::nul_terminated;
 
-static SASL_SERVER: OnceLock<Arc<SaslServer>> = OnceLock::new();
+static SASL_SERVER: RwLock<Option<Arc<SaslServer>>> = RwLock::new(None);
 
 pub struct SaslServer {
     name: CString,
 }
 impl SaslServer {
-    pub fn new(callbacks: &dyn SaslCallback, appname: &str) -> Result<Option<Arc<Self>>, SaslStatus> {
-        if SASL_SERVER.get().is_some() {
-            return Ok(None);
+    pub fn init(callbacks: &dyn SaslCallback, appname: &str) -> Result<bool, SaslStatus> {
+        if let Ok(mut s) = SASL_SERVER.try_write() {
+            if s.is_some() {
+                return Ok(false);
+            }
+
+            let name = CString::new(appname).unwrap();
+            let res = unsafe { sasl_server_init(ptr::null(), name.as_ptr()) };
+
+            match SaslStatus::try_from_primitive(res as isize).expect("invalid SASL outcome") {
+                SaslStatus::Ok => {
+                    let _ = s.insert(Arc::new(SaslServer { name: name }))
+                    Ok(true)
+                },
+                e => Err(e),
+            }
+
+        } else {
+             Ok(false)
         }
+    }
 
-        let name = CString::new(appname).unwrap();
-        let res = unsafe { sasl_server_init(ptr::null(), name.as_ptr()) };
-
-        match SaslStatus::try_from_primitive(res as isize).expect("invalid SASL outcome") {
-            SaslStatus::Ok => Ok(Some(SASL_SERVER.get_or_init(|| {
-                Arc::new(SaslServer { name })
-            }).to_owned())),
-            e => Err(e),
+    pub fn deinit() -> bool {
+        if let Ok(s) = SASL_SERVER.write() {
+            s.take().is_some()
+        } else {
+            false
         }
     }
 
