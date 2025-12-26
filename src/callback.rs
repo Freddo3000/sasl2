@@ -1,4 +1,5 @@
 use sasl2_sys::prelude::*;
+use crate::{SaslLogLevel, SaslStatus};
 
 bitflags::bitflags! {
     pub struct SaslCallbackType: u32 {
@@ -39,14 +40,38 @@ pub(super) struct DummySaslCallback;
 #[cfg(test)]
 impl SaslCallback for DummySaslCallback {
     fn info(&self) -> SaslCallbackType {
-        SaslCallbackType::empty()
+        SaslCallbackType::LOG
     }
 }
 
-pub(super) fn callback_c(cb: &dyn SaslCallback) {}
+pub(super) fn callback_c(cb: &dyn SaslCallback) {
+    let cbt = cb.info();
+
+    if cbt.contains(SaslCallbackType::LOG) {
+
+    }
+
+}
 
 pub trait SaslCallback {
     fn info(&self) -> SaslCallbackType {
-        SaslCallbackType::empty()
+        SaslCallbackType::LOG
+    }
+
+    /// logging callback -- this allows plugins and the middleware to
+    /// log operations they perform.
+    ///
+    /// ## inputs:
+    /// `context`          -- logging context from the callback record
+    /// `level`            -- logging level; see `SaslLogLevel`
+    /// `message`          -- message to log
+    ///
+    /// ## returns:
+    /// `SaslStatus::Ok`   -- no error
+    /// `SaslStatus::Fail` -- error
+    fn log(&self, context: String, level: SaslLogLevel, message: String) -> SaslStatus {
+        eprintln!("[SASL2] [{level}] {message}");
+        SaslStatus::Ok
     }
 }
+

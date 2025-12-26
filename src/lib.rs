@@ -4,18 +4,43 @@ pub mod callback;
 pub mod client;
 pub mod server;
 pub mod utils;
+pub mod traits;
 
 use num_enum::TryFromPrimitive;
 use sasl2_sys::prelude::*;
 use std::collections::BTreeMap;
-use std::ffi::{CString, c_char};
-use std::ptr::null;
+use std::ffi::{CString, c_char, CStr};
+use std::fmt::Display;
+use std::ptr;
+use strum::Display;
 
 #[derive(Clone, Debug)]
 pub enum SaslOutcome {
     Ok(Option<Vec<u8>>),
     Continue(Vec<u8>),
     Error(SaslStatus),
+}
+
+/// Logging levels for use with the logging callback function.
+#[derive(Clone, Copy, Debug, TryFromPrimitive, Display)]
+#[repr(isize)]
+pub enum SaslLogLevel {
+    /// don't log anything
+    None = SASL_LOG_NONE as isize,
+    /// log unusual errors (default)
+    Err = SASL_LOG_ERR as isize,
+    /// log all authentication failures
+    Fail = SASL_LOG_FAIL as isize,
+    /// log non-fatal warnings
+    Warn = SASL_LOG_WARN as isize,
+    /// more verbose than `SaslLogLevel::Warn`
+    Note = SASL_LOG_NOTE as isize,
+    /// more verbose than `SaslLogLevel::Note`
+    Debug = SASL_LOG_DEBUG as isize,
+    /// traces of internal protocols
+    Trace = SASL_LOG_TRACE as isize,
+    /// traces of internal protocols, including passwords
+    Pass = SASL_LOG_PASS as isize,
 }
 
 #[repr(isize)]
@@ -98,6 +123,62 @@ pub enum SaslStatus {
     BadBinding = SASL_BADBINDING as isize,
     //ConfigErr = SASL_CONFIGERR
 }
+impl Display for SaslStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let out_lang = ptr::null_mut();
+        let s = unsafe { CStr::from_ptr(sasl_errstring(*self as i32, ptr::null(), out_lang)) };
+
+        write!(f, "{}", s.to_string_lossy().to_string())
+    }
+}
+impl SaslStatus {
+    /// Translate an `SaslStatus` into a string
+    ///
+    /// # Parameters
+    /// `languages`
+    /// : List of RFC 1766 languages
+    ///
+    /// # Returns
+    /// A tuple containing the string, and the chosen language.
+    pub fn err_string(&self, languages: &[&str]) -> (String, String) {
+        let languages = if languages.is_empty() {
+            CString::new(languages.join(",")).ok()
+        } else {
+            None
+        };
+
+        let ptr = languages
+            .as_ref()
+            .map(|l| l.as_ptr())
+            .unwrap_or(ptr::null());
+
+        let mut outlang_ptr: *const c_char = ptr::null();
+
+        let (out, out_lang) = unsafe {
+            let out = CStr::from_ptr(sasl_errstring(
+                *self as i32,
+                ptr,
+                &mut outlang_ptr,
+            ));
+            (out, CStr::from_ptr(outlang_ptr))
+        };
+
+        (out.to_string_lossy().to_string(), out_lang.to_string_lossy().to_string())
+    }
+    /// Checks if status is `SaslStatus::Ok`
+    /// # Returns
+    /// `true`
+    /// : Is `SaslStatus::Ok`
+    ///
+    /// `false`
+    /// : Is not `SaslStatus::Ok`
+    pub fn is_ok(&self) -> bool {
+        match self {
+            SaslStatus::Ok => true,
+            _ => false,
+        }
+    }
+}
 
 bitflags::bitflags! {
     /// usage flags provided to sasl_server_new and sasl_client_new:
@@ -144,8 +225,8 @@ pub struct SaslSecurityProperties {
 }
 impl SaslSecurityProperties {
     pub fn new(min_ssf: u32, max_ssf: u32, maxbufsize: u32, security_flags: SaslSec) -> Self {
-        let mut names = vec![null()];
-        let mut values = vec![null()];
+        let mut names = vec![ptr::null()];
+        let mut values = vec![ptr::null()];
         Self {
             cstruct: sasl_security_properties {
                 min_ssf,
@@ -187,8 +268,8 @@ impl SaslSecurityProperties {
 
         self.names = self.kv.keys().map(|k| k.as_ptr()).collect();
         self.values = self.kv.values().map(|v| v.as_ptr()).collect();
-        self.names.push(null());
-        self.values.push(null());
+        self.names.push(ptr::null());
+        self.values.push(ptr::null());
 
         self.cstruct.property_names = self.names.as_mut_ptr();
         self.cstruct.property_values = self.values.as_mut_ptr();
@@ -203,8 +284,8 @@ impl SaslSecurityProperties {
 
         self.names = self.kv.keys().map(|k| k.as_ptr()).collect();
         self.values = self.kv.values().map(|v| v.as_ptr()).collect();
-        self.names.push(null());
-        self.values.push(null());
+        self.names.push(ptr::null());
+        self.values.push(ptr::null());
 
         self.cstruct.property_names = self.names.as_mut_ptr();
         self.cstruct.property_values = self.values.as_mut_ptr();
@@ -319,5 +400,14 @@ mod tests {
         assert_eq!(props.get_max_ssf(), 5);
         assert_eq!(props.get_maxbufsize(), 2048);
         assert_eq!(props.get_security_flags(), sec_flags);
+    }
+
+    #[test]
+    fn test_saslstatus_tostring() {
+        eprintln!("{}", SaslStatus::Ok);
+        eprintln!("{}", SaslStatus::Fail);
+        eprintln!("{}", SaslStatus::BufOver);
+
+        eprintln!("{:?}", SaslStatus::Ok.err_string([""].as_ref()));
     }
 }
