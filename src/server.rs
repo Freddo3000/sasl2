@@ -34,7 +34,7 @@ struct SaslServerInner {
 pub struct SaslServer(Arc<SaslServerInner>);
 
 impl SaslServer {
-    pub fn init(callbacks: &dyn SaslCallback, appname: &str) -> SaslServer {
+    pub fn init(callbacks: Vec<dyn SaslCallback<_>>, appname: &str) -> SaslServer {
         SASL_SERVER.get_or_init(|| {
             let name = CString::new(appname).unwrap();
             let res = unsafe { sasl_server_init(ptr::null(), name.as_ptr()) };
@@ -70,7 +70,7 @@ impl SaslServer {
         &self,
         service: &str,
         params: SaslServerConnParams,
-        callbacks: Option<&dyn SaslCallback>,
+        callbacks: Vec<dyn SaslCallback<T>>,
     ) -> Result<SaslServerConn, SaslStatus> {
         let mut conn: *mut sasl_conn_t = ptr::null_mut();
         let service = CString::new(service).unwrap();
@@ -140,7 +140,7 @@ impl SaslServerConn {
     pub fn get_server(&self) -> SaslServer {
         self.server.clone()
     }
-    pub fn start(&self, mech: &str, data: Option<&Vec<u8>>) -> SaslOutcome {
+    pub fn start(&self, mech: &str, data: Option<&Vec<u8>>) -> SaslOutcome<Vec<u8>> {
         let mech = CString::new(mech).unwrap();
         let data = data.map(|d| nul_terminated(&d));
 
@@ -170,7 +170,7 @@ impl SaslServerConn {
         }
     }
 
-    pub fn step(&self, data: &Vec<u8>) -> SaslOutcome {
+    pub fn step(&self, data: &Vec<u8>) -> SaslOutcome<Vec<u8>> {
         let data = nul_terminated(data);
         let data_len = data.len();
         let data_ptr = data.as_ptr() as *const c_char;
@@ -224,7 +224,7 @@ impl SaslServerConn {
     ///
     /// `SaslStatus::NoVerify`
     /// : user found, but no verifier is available.
-    /// 
+    ///
     /// `SaslStatus::NoUser`
     /// : user not found.
     pub fn check_pass(&self, user: Option<&str>, pass: &str) -> SaslStatus {
@@ -441,7 +441,7 @@ impl SaslSecLayer for SaslServerConn {
     /// `SaslStatus::Ok`       -- success (returns input if no layer negotiated)
     /// `SaslStatus::NotDone`  -- security layer negotiation not finished
     /// `SaslStatus::BadParam` -- Input is greater than `SASL_MAXOUTBUF`
-    fn encode(&self, data: &[u8]) -> SaslOutcome {
+    fn encode(&self, data: &[u8]) -> Result<Vec<u8>, SaslStatus> {
         let out_buf = ptr::null_mut();
         let mut out_len: u32 = 0;
         let code = unsafe {
@@ -460,21 +460,30 @@ impl SaslSecLayer for SaslServerConn {
                 .map(|p| unsafe {
                     slice::from_raw_parts(p.as_ptr(), out_len as usize).to_vec()
                 }) {
-                Some(v) => SaslOutcome::Ok(Some(v)),
-                None => SaslOutcome::Error(SaslStatus::Fail)
+                Some(v) => Ok(v),
+                None => panic!("Failed to encode SASL outcome"),
             },
-            s => SaslOutcome::Error(s),
+            s => Err(s),
         }
     }
 
     /// Decode a block of data received using security layer
     /// returning the input buffer if there is no security layer.
     ///
+    /// # Parameters
+    /// `data`
+    /// : Data to be encoded
+    ///
     /// # Returns
-    /// `SaslStatus::Ok`      -- success (returns input if no layer negotiated)
-    /// `SaslStatus::NotDone` -- security layer negotiation not finished
-    /// `SaslStatus::BadMac`  -- bad message integrity check
-    fn decode(&self, data: &[u8]) -> SaslOutcome {
+    /// `Vec<u8>`
+    /// : Success (returns input if no layer negotiated)
+    ///
+    /// `SaslStatus::NotDone`
+    /// : Security layer negotiation not finished
+    ///
+    /// `Err(SaslStatus::BadMac)`
+    /// : Bad message integrity check
+    fn decode(&self, data: &[u8]) -> Result<Vec<u8>, SaslStatus> {
         let out_buf = ptr::null_mut();
         let mut out_len: u32 = 0;
         let code = unsafe {
@@ -493,10 +502,10 @@ impl SaslSecLayer for SaslServerConn {
                 .map(|p| unsafe {
                     slice::from_raw_parts(p.as_ptr(), out_len as usize).to_vec()
                 }) {
-                Some(v) => SaslOutcome::Ok(Some(v)),
-                None => SaslOutcome::Error(SaslStatus::Fail)
+                Some(v) => Ok(v),
+                None => panic!("Failed to read decoded output"),
             },
-            s => SaslOutcome::Error(s),
+            s => Err(s),
         }
     }
 }

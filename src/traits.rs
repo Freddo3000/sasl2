@@ -1,10 +1,8 @@
-use std::ffi::CStr;
-use sasl2_sys::prelude::sasl_errdetail;
-use crate::{SaslOutcome, SaslStatus};
+use crate::SaslStatus;
 
 pub trait SaslSecLayer {
-    fn encode(&self, data: &[u8]) -> SaslOutcome;
-    fn decode(&self, data: &[u8]) -> SaslOutcome;
+    fn encode(&self, data: &[u8]) -> Result<Vec<u8>, SaslStatus>;
+    fn decode(&self, data: &[u8]) -> Result<Vec<u8>, SaslStatus>;
 }
 
 pub trait SaslConn {

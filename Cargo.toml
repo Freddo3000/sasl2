@@ -3,8 +3,16 @@ name = "sasl2"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["client", "server"]
+client = []
+server = []
+
 [dependencies]
 sasl2-sys = "~0.1"
 bitflags = "~2.10"
 num_enum = "~0.7"
 strum = { version = "~0.27", features = ["derive"] }
+
+[dev-dependencies]
+hostname = "~0.4"

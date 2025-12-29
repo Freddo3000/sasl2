@@ -1,7 +1,9 @@
 extern crate core;
 
 pub mod callback;
+#[cfg(feature = "client")]
 pub mod client;
+#[cfg(feature = "server")]
 pub mod server;
 pub mod utils;
 pub mod traits;
@@ -13,11 +15,14 @@ use std::ffi::{CString, c_char, CStr};
 use std::fmt::Display;
 use std::ptr;
 use strum::Display;
+use crate::client::SaslInteract;
 
-#[derive(Clone, Debug)]
-pub enum SaslOutcome {
-    Ok(Option<Vec<u8>>),
-    Continue(Vec<u8>),
+#[derive(Debug)]
+pub enum SaslOutcome<'a, T> {
+    Ok(Option<T>),
+    Continue(T),
+    #[cfg(feature = "client")]
+    Interact(Vec<SaslInteract<'a>>),
     Error(SaslStatus),
 }
 
