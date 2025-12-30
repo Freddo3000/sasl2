@@ -7,6 +7,9 @@ pub mod client;
 pub mod server;
 pub mod utils;
 pub mod traits;
+pub(crate) mod secret;
+#[cfg(test)]
+mod testing;
 
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use sasl2_sys::prelude::*;
@@ -17,12 +20,18 @@ use std::ptr;
 use strum::Display;
 use crate::client::SaslInteract;
 
+/// Outcomes of the step and start functions for [`server::SaslClient`] and [`server::SaslServer`]
+/// respectively
 #[derive(Debug)]
 pub enum SaslOutcome<'a, O, T, C> {
+    /// Success with optional data to be passed to the peer
     Ok(Option<O>),
+    /// Negotiation incomplete
     Continue(O),
+    /// Interaction needed
     #[cfg(feature = "client")]
     Interact(Vec<SaslInteract<'a, T, C>>),
+    /// Unexpected status code encountered
     Error(SaslStatus),
 }
 

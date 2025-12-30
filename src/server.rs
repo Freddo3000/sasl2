@@ -3,6 +3,7 @@ use crate::traits::{SaslConn, SaslSecLayer};
 use crate::utils::nul_terminated;
 use crate::{SaslOutcome, SaslStatus, SaslUsage};
 use core::slice;
+use log::{error, info, trace, warn};
 use num_enum::TryFromPrimitive;
 use sasl2_sys::prelude::*;
 use std::ffi::{c_char, CStr, CString};
@@ -10,37 +11,37 @@ use std::fmt::Debug;
 use std::ptr;
 use std::ptr::NonNull;
 use std::sync::{Arc, Once};
-use log::{info, trace, warn};
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
     pub struct SaslSetFlags: u32 {
         /// Create a new entry for user
-        const CREATE = SASL_SET_CREATE as u32;
+        const CREATE = SASL_SET_CREATE;
         /// Disable user account
-        const DISABLE = SASL_SET_DISABLE as u32;
+        const DISABLE = SASL_SET_DISABLE;
         /// Do not store secret in plain text
-        const NOPLAIN = SASL_SET_NOPLAIN as u32;
+        const NOPLAIN = SASL_SET_NOPLAIN;
         /// Set the mechanism specific password only. `SaslStatus::Fail` if no current mechanism.
-        const CURMECH_ONLY = SASL_SET_CURMECH_ONLY as u32;
+        const CURMECH_ONLY = SASL_SET_CURMECH_ONLY;
     }
 }
 
-const SASL_SERVER_INIT: Once = Once::new();
+static SASL_SERVER_INIT: Once = Once::new();
 
 #[derive(Debug)]
 struct SaslServerInner<T> {
-    name: CString,
+    _name: CString,
     context: *mut T,
     contexts: Vec<*mut SaslCallbackContext<T>>,
-    callbacks: Vec<sasl_callback_t>,
+    _callbacks: Vec<sasl_callback_t>,
 }
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct SaslServer<T>(Arc<SaslServerInner<T>>);
 
 impl<T: Debug + Clone> SaslServer<T> {
-    pub fn init(callbacks: Vec<SaslCallback<T>>, context: T, appname: &str) -> Result<SaslServer<T>, SaslStatus> {
-        trace!("SaslServer::init");
+    pub fn new(callbacks: Vec<SaslCallback<T>>, context: T, appname: &str) -> Result<SaslServer<T>, SaslStatus> {
+        trace!("SaslServer::new");
         let name = CString::new(appname).unwrap();
         let context = Box::into_raw(Box::new(context));
 
@@ -59,16 +60,16 @@ impl<T: Debug + Clone> SaslServer<T> {
                 info!("Cyrus-SASL has successfully initialized: {appname}");
                 Ok(
                     SaslServer(Arc::new(SaslServerInner {
-                        name,
+                        _name: name,
                         context,
                         contexts,
-                        callbacks,
+                        _callbacks: callbacks,
                     }))
                 )
             },
             e => {
+                error!("SaslServer::new: Failed to initialize SASL server: {}", e);
                 unsafe {
-                    trace!("SaslServer::init: Failed to initialize SASL server: {}", e);
                     // Cleanup in case of error
                     let _ = Box::from_raw(context);
                     let _: Vec<Box<SaslCallbackContext<T>>> = contexts
@@ -83,18 +84,16 @@ impl<T: Debug + Clone> SaslServer<T> {
 
     /// Initialize a new SASL connection.
     ///
-    /// # Arguments
+    /// # Parameters
+    /// `service`
+    /// : registered name of the service using SASL (e.g. "imap")
     ///
-    /// * `service` - registered name of the service using SASL (e.g. "imap")
-    /// * `fqdn` - Fully qualified domain name of server.  None means use gethostname() or
-    ///            equivalent. Useful for multi-homed servers.
-    /// * `realm` - permits multiple user realms on server, NULL = default
-    /// * `local_ip` - server IPv4/IPv6 domain literal string with port (if NULL, then mechanisms
-    ///                requiring IPaddr are disabled)
-    /// * `remote_ip` - client IPv4/IPv6 domain literal string with port
-    ///                 (if NULL, then mechanisms requiring IPaddr are disabled)
-    /// * `callbacks` - callbacks (e.g., authorization, lang, new getopt context)
-    /// * `flags` - usage flags
+    /// [`SaslServerConnParams`]
+    /// : Connection paramters
+    ///
+    /// `Vec<`[`SaslCallback`]`<C>>`
+    /// : callbacks (e.g., authorization, lang, new getopt context)
+    ///
     pub fn new_conn<C: Debug>(
         &self,
         service: &str,
@@ -111,7 +110,7 @@ impl<T: Debug + Clone> SaslServer<T> {
 
         let context = Box::into_raw(Box::new(context));
 
-        let (callbacks, contexts) = callbacks_c(callbacks, context);
+        let (callbacks, mut contexts) = callbacks_c(callbacks, context);
         let callbacks_ptr = callbacks.as_ptr();
 
         let res = unsafe {
@@ -137,16 +136,28 @@ impl<T: Debug + Clone> SaslServer<T> {
                 server: self.to_owned(),
                 context,
                 contexts,
-                callbacks,
+                _callbacks: callbacks,
                 conn,
-                strings
+                _strings: strings
             }),
-            e => Err(e),
+            e => {
+                error!("SaslServer::new_conn: Failed to create new SASL connection: {}", e);
+                unsafe {
+                    // Cleanup in case of error
+                    let _ = Box::from_raw(context);
+                    let _: Vec<Box<SaslCallbackContext<C>>> = contexts
+                        .drain(..)
+                        .map(|c| Box::from_raw(c))
+                        .collect();
+                }
+                Err(e)
+            },
         }
     }
 }
 impl<T> Drop for SaslServerInner<T> {
     fn drop(&mut self) {
+        trace!("SaslServerInner::drop");
         unsafe {
             match SaslStatus::try_from_primitive(sasl_server_done() as isize)
                 .expect("invalid SASL outcome") {
@@ -165,17 +176,17 @@ pub struct SaslServerConn<T, C> {
     server: SaslServer<T>,
     context: *mut C,
     contexts: Vec<*mut SaslCallbackContext<C>>,
-    callbacks: Vec<sasl_callback_t>,
+    _callbacks: Vec<sasl_callback_t>,
     conn: *mut sasl_conn_t,
-    strings: Vec<CString>,
+    _strings: Vec<CString>,
 }
 #[derive(Debug, Default)]
 pub struct SaslServerConnParams {
-    fqdn: Option<String>,
-    realm: Option<String>,
-    local_ip: Option<String>,
-    remote_ip: Option<String>,
-    flags: Option<SaslUsage>,
+    pub fqdn: Option<String>,
+    pub realm: Option<String>,
+    pub local_ip: Option<String>,
+    pub remote_ip: Option<String>,
+    pub flags: Option<SaslUsage>,
 }
 impl<T, C> Drop for SaslServerConn<T, C> {
     fn drop(&mut self) {
@@ -200,7 +211,8 @@ impl<T: Clone, C> SaslServerConn<T, C> {
         let data = data.map(|d| nul_terminated(&d));
 
         let (data_len, data_ptr) = data
-            .map(|d| (d.len(), d.as_ptr()))
+            .as_ref()
+            .map(|d| (d.len() - 1, d.as_ptr()))
             .unwrap_or((0, ptr::null()));
         let mut out: *const c_char = ptr::null();
         let mut out_len: u32 = 0;
@@ -215,9 +227,13 @@ impl<T: Clone, C> SaslServerConn<T, C> {
         )};
 
         match SaslStatus::try_from_primitive(code as isize).expect("invalid SASL outcome") {
-            SaslStatus::Ok => SaslOutcome::Ok(Some(unsafe {
-                slice::from_raw_parts(out as *const u8, out_len as usize).to_vec()
-            })),
+            SaslStatus::Ok => if out.is_null() {
+                SaslOutcome::Ok(None)
+            } else {
+                SaslOutcome::Ok(Some(unsafe {
+                    slice::from_raw_parts(out as *const u8, out_len as usize).to_vec()
+                }))
+            },
             SaslStatus::Continue => SaslOutcome::Continue(unsafe {
                 slice::from_raw_parts(out as *const u8, out_len as usize).to_vec()
             }),
@@ -228,7 +244,7 @@ impl<T: Clone, C> SaslServerConn<T, C> {
     pub fn step(&self, data: &Vec<u8>) -> SaslOutcome<Vec<u8>, T, C> {
         trace!("SaslServerConn::step");
         let data = nul_terminated(data);
-        let data_len = data.len();
+        let data_len = data.len() - 1;
         let data_ptr = data.as_ptr() as *const c_char;
         let mut out: *const c_char = ptr::null();
         let mut out_len: u32 = 0;
@@ -242,9 +258,13 @@ impl<T: Clone, C> SaslServerConn<T, C> {
         };
 
         match SaslStatus::try_from_primitive(code as isize).expect("invalid SASL outcome") {
-            SaslStatus::Ok => SaslOutcome::Ok(Some(unsafe {
-                slice::from_raw_parts(out as *const u8, out_len as usize).to_vec()
-            })),
+            SaslStatus::Ok => if out.is_null() {
+                SaslOutcome::Ok(None)
+            } else {
+                SaslOutcome::Ok(Some(unsafe {
+                    slice::from_raw_parts(out as *const u8, out_len as usize).to_vec()
+                }))
+            },
             SaslStatus::Continue => SaslOutcome::Continue(unsafe {
                 slice::from_raw_parts(out as *const u8, out_len as usize).to_vec()
             }),
@@ -570,8 +590,8 @@ impl<T, C> SaslSecLayer for SaslServerConn<T, C> {
 
 #[cfg(test)]
 mod tests {
-    use crate::SaslLogLevel;
     use super::*;
+    use crate::SaslLogLevel;
 
     fn log(_: &(), level: SaslLogLevel, message: &str) -> SaslStatus {
         eprintln!("[SASL LOG {level}] {message}");
@@ -581,7 +601,7 @@ mod tests {
     #[test]
     fn test_init_server() {
         // Make sure the server is dropped before the next test.
-        let server = SaslServer::init(vec![SaslCallback::Log(Some(log))], (), "test")
+        let server = SaslServer::new(vec![SaslCallback::Log(Some(log))], (), "test")
             .expect("failed to init");
         server.new_conn(
             "test",
@@ -618,7 +638,7 @@ mod tests {
 
     #[test]
     fn test_check_pass() {
-        let server = SaslServer::init(vec![SaslCallback::Log(Some(log))], (), "test")
+        let server = SaslServer::new(vec![SaslCallback::Log(Some(log))], (), "test")
             .expect("failed to init");
 
         let conn = server.new_conn(
@@ -644,7 +664,7 @@ mod tests {
 
     #[test]
     fn test_user_exists() {
-        let server = SaslServer::init(vec![SaslCallback::Log(Some(log))], (), "test")
+        let server = SaslServer::new(vec![SaslCallback::Log(Some(log))], (), "test")
             .expect("failed to init");
 
         let conn = server.new_conn(
@@ -665,7 +685,7 @@ mod tests {
 
     #[test]
     fn test_set_pass_create_user() {
-        let server = SaslServer::init(vec![], (), "test")
+        let server = SaslServer::new(vec![SaslCallback::Log(Some(log))], (), "test")
             .expect("failed to init");
 
         let conn = server
