@@ -1,4 +1,4 @@
-use crate::callback::{SaslCallback, SaslCallbackType};
+use crate::callback::{SaslCallback, SaslCallbackType, SaslCallbackType2};
 use crate::traits::{SaslConn, SaslSecLayer};
 use crate::utils::nul_terminated;
 use crate::{SaslOutcome, SaslStatus, SaslUsage};
@@ -6,25 +6,25 @@ use core::slice;
 use num_enum::TryFromPrimitive;
 use sasl2_sys::prelude::*;
 use std::ffi::{c_char, CStr, CString};
+use std::fmt::Debug;
 use std::ptr;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex, OnceLock};
-
-static SASL_CLIENT: OnceLock<SaslClient> = OnceLock::new();
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
-struct SaslClientInner {
+struct SaslClientInner<T> {
     strings: Vec<CString>,
+    context: T,
 }
 #[derive(Clone, Debug)]
-pub struct SaslClient(Arc<SaslClientInner>);
+pub struct SaslClient<T>(Arc<SaslClientInner<T>>);
 
 #[derive(Debug)]
-pub struct SaslInteract<'a> {
-    conn: &'a SaslClientConn,
+pub struct SaslInteract<'a, T, C> {
+    conn: &'a SaslClientConn<T, C>,
     interact: &'a mut sasl_interact_t
 }
-impl SaslInteract<'_> {
+impl<T, C> SaslInteract<'_, T, C> {
     pub fn id(&self) -> SaslCallbackType {
         SaslCallbackType::from_bits_retain(self.interact.id as u32)
     }
@@ -61,22 +61,16 @@ impl SaslInteract<'_> {
     }
 }
 
-impl SaslClient {
-    pub fn init(callbacks: &dyn SaslCallback) -> SaslClient {
-        SASL_CLIENT.get_or_init(|| {
-            let res = unsafe { sasl_client_init(ptr::null()) };
+impl<T: Debug + Clone> SaslClient<T> {
+    pub fn new(callbacks: Vec<SaslCallbackType2<T>>, context: T) -> Result<SaslClient<T>, SaslStatus> {
+        let res = unsafe { sasl_client_init(ptr::null()) };
 
-            match SaslStatus::try_from_primitive(res as isize).expect("invalid SASL outcome") {
-                SaslStatus::Ok => {
-                    SaslClient(Arc::new(SaslClientInner {strings: vec![] }))
-                },
-                e => panic!("invalid SASL outcome: {:?}", e)
-            }
-        }).clone()
-    }
-
-    pub fn get() -> Option<SaslClient> {
-        SASL_CLIENT.get().cloned()
+        match SaslStatus::try_from_primitive(res as isize).expect("invalid SASL outcome") {
+            SaslStatus::Ok => {
+                Ok(SaslClient(Arc::new(SaslClientInner {strings: vec![], context })))
+            },
+            e => Err(e)
+        }
     }
 
     /// initialize a client exchange based on the specified mechanism
@@ -101,12 +95,13 @@ impl SaslClient {
     ///   NULL proc = interaction supported via SASL_INTERACT
     /// `flags`
     /// : server usage flags (see `SaslUsageFlags`)
-    pub fn new_conn(
+    pub fn new_conn<C: Debug>(
         &self,
         service: &str,
         params: SaslClientConnParams,
-        prompt_supp: Option<Box<dyn SaslCallback>>,
-    ) -> Result<SaslClientConn, SaslStatus> {
+        prompt_supp: Option<Vec<SaslCallbackType2<C>>>,
+        context: C
+    ) -> Result<SaslClientConn<T, C>, SaslStatus> {
         let mut conn: *mut sasl_conn_t = ptr::null_mut();
         let service = CString::new(service).unwrap();
         let fqdn = params.fqdn.map(|v| CString::new(v).unwrap());
@@ -134,15 +129,15 @@ impl SaslClient {
         match SaslStatus::try_from_primitive(res as isize).expect("invalid SASL outcome") {
             SaslStatus::Ok => Ok(SaslClientConn {
                 client: self.clone(),
+                context,
                 conn,
                 strings: Mutex::new(strings),
-                prompts: None,
             }),
             e => Err(e),
         }
     }
 }
-impl Drop for SaslClientInner {
+impl<T> Drop for SaslClientInner<T> {
     fn drop(&mut self) {
         unsafe {
             sasl_client_done();
@@ -150,11 +145,11 @@ impl Drop for SaslClientInner {
     }
 }
 #[derive(Debug)]
-pub struct SaslClientConn {
-    client: SaslClient,
+pub struct SaslClientConn<T, C> {
+    client: SaslClient<T>,
+    context: C,
     conn: *mut sasl_conn_t,
     strings: Mutex<Vec<CString>>,
-    prompts: Option<Box<dyn SaslCallback>>,
 }
 #[derive(Debug, Default)]
 pub struct SaslClientConnParams {
@@ -163,15 +158,15 @@ pub struct SaslClientConnParams {
     remote_ip: Option<String>,
     flags: Option<SaslUsage>,
 }
-impl Drop for SaslClientConn {
+impl<T, C> Drop for SaslClientConn<T, C> {
     fn drop(&mut self) {
         unsafe {
             sasl_dispose(&mut self.conn);
         }
     }
 }
-impl SaslClientConn {
-    pub fn get_client(&self) -> SaslClient {
+impl<T: Clone, C> SaslClientConn<T, C> {
+    pub fn get_client(&self) -> SaslClient<T> {
         self.client.clone()
     }
     /// Select a mechanism for a connection
@@ -182,7 +177,7 @@ impl SaslClientConn {
     ///   if `None`, then discard cached info and retry last mech
     /// # Returns
     /// ``
-    pub fn start(&self, mech_list: &str) -> SaslOutcome<(Vec<u8>, String)> {
+    pub fn start(&self, mech_list: &str) -> SaslOutcome<(Vec<u8>, String), T, C> {
         let mech_list = CString::new(mech_list).unwrap();
 
         let mut out: *const c_char = ptr::null();
@@ -232,7 +227,7 @@ impl SaslClientConn {
     /// : The server message received by the client
     /// # Returns
     ///
-    pub fn step(&self, data: &Vec<u8>) -> SaslOutcome<Vec<u8>> {
+    pub fn step(&self, data: &Vec<u8>) -> SaslOutcome<Vec<u8>, T, C> {
         let data = nul_terminated(data);
         let data_len = data.len();
         let data_ptr = data.as_ptr() as *const c_char;
@@ -263,7 +258,7 @@ impl SaslClientConn {
 
 }
 
-impl SaslConn for SaslClientConn {
+impl<T, C> SaslConn for SaslClientConn<T, C> {
     fn list_mechs(
         &self,
         user: Option<&str>,
@@ -317,7 +312,7 @@ impl SaslConn for SaslClientConn {
     }
 }
 
-impl SaslSecLayer for SaslClientConn {
+impl<T, C> SaslSecLayer for SaslClientConn<T, C> {
     /// Encode a block of data for transmission using security layer,
     /// returning the input buffer if there is no security layer.
     /// # Returns
@@ -396,16 +391,16 @@ impl SaslSecLayer for SaslClientConn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::callback::DummySaslCallback;
 
     #[test]
     fn test_init_client() {
         // Make sure the server is dropped before the next test.
-        let client = SaslClient::init(&DummySaslCallback);
+        let client = SaslClient::new(vec![], ()).unwrap();
         client.new_conn(
             "test",
             SaslClientConnParams::default(),
-            None
+            None,
+            ()
         ).expect("failed to create SASL connection");
         let conn = client.new_conn(
             "test",
@@ -415,7 +410,8 @@ mod tests {
                 fqdn: Some(String::from("localhost")),
                 ..Default::default()
             },
-            None
+            None,
+            ()
         ).expect("failed to create SASL connection");
         eprintln!(
             "Cool mechs: {:?}",

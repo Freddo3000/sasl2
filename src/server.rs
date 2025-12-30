@@ -1,4 +1,4 @@
-use crate::callback::SaslCallback;
+use crate::callback::{SaslCallback, SaslCallbackType2};
 use crate::traits::{SaslConn, SaslSecLayer};
 use crate::utils::nul_terminated;
 use crate::{SaslOutcome, SaslStatus, SaslUsage};
@@ -6,11 +6,11 @@ use core::slice;
 use num_enum::TryFromPrimitive;
 use sasl2_sys::prelude::*;
 use std::ffi::{c_char, CStr, CString};
+use std::fmt::Debug;
 use std::ptr;
 use std::ptr::NonNull;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-static SASL_SERVER: OnceLock<SaslServer> = OnceLock::new();
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -27,29 +27,24 @@ bitflags::bitflags! {
 }
 
 #[derive(Debug)]
-struct SaslServerInner {
+struct SaslServerInner<T> {
     name: CString,
+    context: T,
 }
 #[derive(Clone, Debug)]
-pub struct SaslServer(Arc<SaslServerInner>);
+pub struct SaslServer<T>(Arc<SaslServerInner<T>>);
 
-impl SaslServer {
-    pub fn init(callbacks: Vec<dyn SaslCallback<_>>, appname: &str) -> SaslServer {
-        SASL_SERVER.get_or_init(|| {
-            let name = CString::new(appname).unwrap();
-            let res = unsafe { sasl_server_init(ptr::null(), name.as_ptr()) };
+impl<T: Debug + Clone> SaslServer<T> {
+    pub fn init(callbacks: Vec<SaslCallbackType2<T>>, context: T, appname: &str) -> SaslServer<T> {
+        let name = CString::new(appname).unwrap();
+        let res = unsafe { sasl_server_init(ptr::null(), name.as_ptr()) };
 
-            match SaslStatus::try_from_primitive(res as isize).expect("invalid SASL outcome") {
-                SaslStatus::Ok => {
-                    SaslServer(Arc::new(SaslServerInner { name }))
-                },
-                e => panic!("invalid SASL outcome: {:?}", e)
-            }
-        }).clone()
-    }
-
-    pub fn get() -> Option<SaslServer> {
-        SASL_SERVER.get().cloned()
+        match SaslStatus::try_from_primitive(res as isize).expect("invalid SASL outcome") {
+            SaslStatus::Ok => {
+                SaslServer(Arc::new(SaslServerInner { name, context }))
+            },
+            e => panic!("invalid SASL outcome: {:?}", e)
+        }
     }
 
     /// Initialize a new SASL connection.
@@ -66,12 +61,13 @@ impl SaslServer {
     ///                 (if NULL, then mechanisms requiring IPaddr are disabled)
     /// * `callbacks` - callbacks (e.g., authorization, lang, new getopt context)
     /// * `flags` - usage flags
-    pub fn new_conn(
+    pub fn new_conn<C: Debug>(
         &self,
         service: &str,
         params: SaslServerConnParams,
-        callbacks: Vec<dyn SaslCallback<T>>,
-    ) -> Result<SaslServerConn, SaslStatus> {
+        context: C,
+        callbacks: Vec<SaslCallbackType2<C>>,
+    ) -> Result<SaslServerConn<T, C>, SaslStatus> {
         let mut conn: *mut sasl_conn_t = ptr::null_mut();
         let service = CString::new(service).unwrap();
         let fqdn = params.fqdn.map(|v| CString::new(v).unwrap());
@@ -100,7 +96,8 @@ impl SaslServer {
 
         match SaslStatus::try_from_primitive(res as isize).expect("invalid SASL outcome") {
             SaslStatus::Ok => Ok(SaslServerConn {
-                server: self.clone(),
+                server: self.to_owned(),
+                context,
                 conn,
                 strings
             }),
@@ -108,7 +105,7 @@ impl SaslServer {
         }
     }
 }
-impl Drop for SaslServerInner {
+impl<T> Drop for SaslServerInner<T> {
     fn drop(&mut self) {
         unsafe {
             sasl_server_done();
@@ -116,8 +113,9 @@ impl Drop for SaslServerInner {
     }
 }
 #[derive(Debug)]
-pub struct SaslServerConn {
-    server: SaslServer,
+pub struct SaslServerConn<T, C> {
+    server: SaslServer<T>,
+    context: C,
     conn: *mut sasl_conn_t,
     strings: Vec<CString>,
 }
@@ -129,18 +127,18 @@ pub struct SaslServerConnParams {
     remote_ip: Option<String>,
     flags: Option<SaslUsage>,
 }
-impl Drop for SaslServerConn {
+impl<T, C> Drop for SaslServerConn<T, C> {
     fn drop(&mut self) {
         unsafe {
             sasl_dispose(&mut self.conn);
         }
     }
 }
-impl SaslServerConn {
-    pub fn get_server(&self) -> SaslServer {
+impl<T: Clone, C> SaslServerConn<T, C> {
+    pub fn get_server(&self) -> SaslServer<T> {
         self.server.clone()
     }
-    pub fn start(&self, mech: &str, data: Option<&Vec<u8>>) -> SaslOutcome<Vec<u8>> {
+    pub fn start(&self, mech: &str, data: Option<&Vec<u8>>) -> SaslOutcome<Vec<u8>, T, C> {
         let mech = CString::new(mech).unwrap();
         let data = data.map(|d| nul_terminated(&d));
 
@@ -170,7 +168,7 @@ impl SaslServerConn {
         }
     }
 
-    pub fn step(&self, data: &Vec<u8>) -> SaslOutcome<Vec<u8>> {
+    pub fn step(&self, data: &Vec<u8>) -> SaslOutcome<Vec<u8>, T, C> {
         let data = nul_terminated(data);
         let data_len = data.len();
         let data_ptr = data.as_ptr() as *const c_char;
@@ -380,7 +378,7 @@ impl SaslServerConn {
 
 }
 
-impl SaslConn for SaslServerConn {
+impl<T, C> SaslConn for SaslServerConn<T, C> {
     fn list_mechs(
         &self,
         user: Option<&str>,
@@ -434,7 +432,7 @@ impl SaslConn for SaslServerConn {
     }
 }
 
-impl SaslSecLayer for SaslServerConn {
+impl<T, C> SaslSecLayer for SaslServerConn<T, C> {
     /// Encode a block of data for transmission using security layer,
     /// returning the input buffer if there is no security layer.
     /// # Returns
@@ -513,16 +511,16 @@ impl SaslSecLayer for SaslServerConn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::callback::DummySaslCallback;
 
     #[test]
     fn test_init_server() {
         // Make sure the server is dropped before the next test.
-        let server = SaslServer::init(&DummySaslCallback, "test");
+        let server = SaslServer::init(vec![], (), "test");
         server.new_conn(
             "test",
             SaslServerConnParams::default(),
-            None
+            (),
+            vec![]
         ).expect("failed to create SASL connection");
         let conn = server.new_conn(
             "test",
@@ -532,7 +530,8 @@ mod tests {
                 remote_ip: Some("8.8.8.8".to_string()),
                 ..Default::default()
             },
-            None
+            (),
+            vec![]
         ).expect("failed to create SASL connection");
         eprintln!(
             "Cool mechs: {:?}",
@@ -552,7 +551,7 @@ mod tests {
 
     #[test]
     fn test_check_pass() {
-        let server = SaslServer::init(&DummySaslCallback, "test");
+        let server = SaslServer::init(vec![], (), "test");
 
         let conn = server.new_conn(
             "test",
@@ -560,7 +559,8 @@ mod tests {
                 realm: Some("test".to_string()),
                 ..Default::default()
             },
-            None)
+            (),
+            vec![])
             .inspect(|c| eprintln!("Created conn: {}", c.errdetail()))
             .expect("failed to create SASL connection");
 
@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn test_user_exists() {
-        let server = SaslServer::init(&DummySaslCallback, "test");
+        let server = SaslServer::init(vec![], (), "test");
 
         let conn = server.new_conn(
             "test",
@@ -584,7 +584,8 @@ mod tests {
                 realm: Some("test".to_string()),
                 ..Default::default()
             },
-            None,
+            (),
+            vec![]
         ).expect("failed to create SASL connection");
 
         match conn.user_exists("test", Some("test"), "freddo") {
@@ -595,7 +596,7 @@ mod tests {
 
     #[test]
     fn test_set_pass_create_user() {
-        let server = SaslServer::init(&DummySaslCallback, "test");
+        let server = SaslServer::init(vec![], (), "test");
 
         let conn = server
             .new_conn(
@@ -604,7 +605,8 @@ mod tests {
                     realm: Some("test".to_string()),
                     ..Default::default()
                 },
-                None,
+                (),
+                vec![],
             )
             .expect("failed to create SASL connection");
 

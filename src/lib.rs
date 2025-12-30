@@ -18,11 +18,11 @@ use strum::Display;
 use crate::client::SaslInteract;
 
 #[derive(Debug)]
-pub enum SaslOutcome<'a, T> {
-    Ok(Option<T>),
-    Continue(T),
+pub enum SaslOutcome<'a, O, T, C> {
+    Ok(Option<O>),
+    Continue(O),
     #[cfg(feature = "client")]
-    Interact(Vec<SaslInteract<'a>>),
+    Interact(Vec<SaslInteract<'a, T, C>>),
     Error(SaslStatus),
 }
 
