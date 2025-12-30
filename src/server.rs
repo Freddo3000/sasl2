@@ -180,15 +180,22 @@ pub struct SaslServerConnParams {
 impl<T, C> Drop for SaslServerConn<T, C> {
     fn drop(&mut self) {
         unsafe {
+            trace!("SaslServerConn::drop");
             sasl_dispose(&mut self.conn);
+            let _ = Box::from_raw(self.context);
+            for c in self.contexts.drain(..) {
+                let _ = Box::from_raw(c);
+            }
         }
     }
 }
 impl<T: Clone, C> SaslServerConn<T, C> {
     pub fn get_server(&self) -> SaslServer<T> {
+        trace!("SaslServerConn::get_server");
         self.server.clone()
     }
     pub fn start(&self, mech: &str, data: Option<&Vec<u8>>) -> SaslOutcome<Vec<u8>, T, C> {
+        trace!("SaslServerConn::start");
         let mech = CString::new(mech).unwrap();
         let data = data.map(|d| nul_terminated(&d));
 
@@ -219,6 +226,7 @@ impl<T: Clone, C> SaslServerConn<T, C> {
     }
 
     pub fn step(&self, data: &Vec<u8>) -> SaslOutcome<Vec<u8>, T, C> {
+        trace!("SaslServerConn::step");
         let data = nul_terminated(data);
         let data_len = data.len();
         let data_ptr = data.as_ptr() as *const c_char;
@@ -276,6 +284,7 @@ impl<T: Clone, C> SaslServerConn<T, C> {
     /// `SaslStatus::NoUser`
     /// : user not found.
     pub fn check_pass(&self, user: Option<&str>, pass: &str) -> SaslStatus {
+        trace!("SaslServerConn::check_pass");
         let user = user.map(|s| CString::new(s).unwrap());
         let user_ptr = user
             .as_ref()
@@ -327,6 +336,7 @@ impl<T: Clone, C> SaslServerConn<T, C> {
     /// `SaslStatus::Unavail`
     /// : remote authentication server unavailable, try again later.
     pub fn user_exists(&self, service: &str, realm: Option<&str>, user: &str) -> SaslStatus {
+        trace!("SaslServerConn::user_exists");
         let service_c = CString::new(service).unwrap();
         let user_c = CString::new(user).unwrap();
 
