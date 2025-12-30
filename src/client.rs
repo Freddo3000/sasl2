@@ -1,4 +1,4 @@
-use crate::callback::{SaslCallback, SaslCallbackType, SaslCallbackType2};
+use crate::callback::{SaslCallback, SaslCallbackType};
 use crate::traits::{SaslConn, SaslSecLayer};
 use crate::utils::nul_terminated;
 use crate::{SaslOutcome, SaslStatus, SaslUsage};
@@ -62,7 +62,7 @@ impl<T, C> SaslInteract<'_, T, C> {
 }
 
 impl<T: Debug + Clone> SaslClient<T> {
-    pub fn new(callbacks: Vec<SaslCallbackType2<T>>, context: T) -> Result<SaslClient<T>, SaslStatus> {
+    pub fn new(callbacks: Vec<SaslCallback<T>>, context: T) -> Result<SaslClient<T>, SaslStatus> {
         let res = unsafe { sasl_client_init(ptr::null()) };
 
         match SaslStatus::try_from_primitive(res as isize).expect("invalid SASL outcome") {
@@ -99,7 +99,7 @@ impl<T: Debug + Clone> SaslClient<T> {
         &self,
         service: &str,
         params: SaslClientConnParams,
-        prompt_supp: Option<Vec<SaslCallbackType2<C>>>,
+        prompt_supp: Option<Vec<SaslCallback<C>>>,
         context: C
     ) -> Result<SaslClientConn<T, C>, SaslStatus> {
         let mut conn: *mut sasl_conn_t = ptr::null_mut();

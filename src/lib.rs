@@ -8,7 +8,7 @@ pub mod server;
 pub mod utils;
 pub mod traits;
 
-use num_enum::TryFromPrimitive;
+use num_enum::{IntoPrimitive, TryFromPrimitive};
 use sasl2_sys::prelude::*;
 use std::collections::BTreeMap;
 use std::ffi::{CString, c_char, CStr};
@@ -27,7 +27,7 @@ pub enum SaslOutcome<'a, O, T, C> {
 }
 
 /// Logging levels for use with the logging callback function.
-#[derive(Clone, Copy, Debug, TryFromPrimitive, Display)]
+#[derive(Clone, Copy, Debug, TryFromPrimitive, Display, IntoPrimitive)]
 #[repr(isize)]
 pub enum SaslLogLevel {
     /// don't log anything
