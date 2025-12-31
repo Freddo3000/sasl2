@@ -40,10 +40,10 @@ pub trait SaslConn {
 
     /// get detail about the last error that occurred on a connection
     /// text is sanitized so it's suitable to send over the wire
-    /// (e.g., no distinction between `SaslStatus:BadAuth` and `SaslStatus:Nouser`)
+    /// (e.g., no distinction between [`SaslStatus:BadAuth`] and [`SaslStatus:NoUser`])
     ///
     /// ## Returns
-    /// The error message in UTF-8 (only the US-ASCII subset permitted if no `SaslCallbackType::LANGUAGE`
+    /// The error message in UTF-8 (only the US-ASCII subset permitted if no [`SaslCallbackType::LANGUAGE`]
     /// callback is present)
     fn errdetail(&self) -> String;
 }

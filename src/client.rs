@@ -17,7 +17,7 @@ struct SaslClientInner<T> {
     _strings: Vec<CString>,
     context: *mut T,
     contexts: Vec<*mut SaslCallbackContext<T>>,
-    callbacks: Vec<sasl_callback_t>,
+    _callbacks: Vec<sasl_callback_t>,
 }
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
@@ -81,7 +81,7 @@ impl<T: Debug + Clone> SaslClient<T> {
                 _strings: vec![],
                 context,
                 contexts,
-                callbacks,
+                _callbacks: callbacks,
             }))),
             e => {
                 error!("SaslClient::new: Failed to initialize SASL client: {}", e);
@@ -107,11 +107,11 @@ impl<T: Debug + Clone> SaslClient<T> {
     ///
     /// `local_ip`
     /// : Client IPv4/IPv6 domain literal string with port (if `None`, then mechanisms requiring
-    ///   IPaddr are disabled)
+    ///   IP addresses are disabled)
     ///
     /// `remote_ip`
     /// : Server IPv4/IPv6 domain literal string with port
-    ///   (if `None`, then mechanisms requiring IPaddr are disabled)
+    ///   (if `None`, then mechanisms requiring IP addresses are disabled)
     /// `prompt_supp`
     /// : list of client interactions supported may also include sasl_getopt_t context & call
     ///   NULL prompt_supp = user/pass via SASL_INTERACT only
