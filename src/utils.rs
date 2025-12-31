@@ -1,7 +1,7 @@
 use crate::SaslStatus;
 use num_enum::TryFromPrimitive;
 use sasl2_sys::prelude::{sasl_decode64, sasl_encode64};
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
 
 #[deprecated]
@@ -11,9 +11,7 @@ pub fn sasl_version() -> (String, isize) {
 
     let imp = unsafe {
         sasl2_sys::sasl::sasl_version(&mut imp as *mut *const c_char, &mut ver);
-        CStr::from_ptr(imp)
-            .to_string_lossy()
-            .to_string()
+        CStr::from_ptr(imp).to_string_lossy().to_string()
     };
 
     (imp, ver as isize)
@@ -84,7 +82,7 @@ pub fn global_listmech() -> Option<Vec<String>> {
 /// `Err(SaslStatus::BufOver)`
 /// : If result won't fit
 pub fn encode64(data: &[u8]) -> Result<String, SaslStatus> {
-    let bytes = 4 * ((data.len() + 2) / 3) + 1;
+    let bytes = 4 * data.len().div_ceil(3) + 1;
     let mut output: Vec<u8> = vec![0; bytes];
     let mut out_len = 0;
 
@@ -149,7 +147,7 @@ pub fn decode64(data: String) -> Result<Vec<u8>, SaslStatus> {
 
 pub(crate) fn nul_terminated(data: &[u8]) -> Vec<u8> {
     if data.last() == Some(&0) {
-        return data.to_vec()
+        return data.to_vec();
     }
 
     let mut buf = Vec::with_capacity(data.len() + 1);
@@ -163,9 +161,10 @@ mod tests {
     use super::*;
     #[test]
     fn test_version() {
+        #[allow(deprecated)]
         let (imp, ver) = sasl_version();
         eprintln!("SASL version: {} {}", imp, ver);
-        assert!(imp.len() > 0);
+        assert!(!imp.is_empty());
         assert!(ver > 0);
     }
 
@@ -173,8 +172,8 @@ mod tests {
     fn test_version_info() {
         let (imp, ver, maj, min, step, patch) = sasl_version_info();
         eprintln!("SASL version: {} {}.{}.{}-{}", imp, maj, min, step, patch);
-        assert!(imp.len() > 0);
-        assert!(ver.len() > 0);
+        assert!(!imp.is_empty());
+        assert!(!ver.is_empty());
     }
 
     #[test]

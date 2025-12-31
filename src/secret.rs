@@ -1,9 +1,9 @@
+use log::trace;
 use sasl2_sys::prelude::*;
-use std::alloc::{alloc, dealloc, Layout};
-use std::ffi::{c_uint, c_ulong};
+use std::alloc::{Layout, alloc, dealloc};
+use std::ffi::c_ulong;
 use std::mem::{align_of, size_of};
 use std::ptr;
-use log::trace;
 
 #[derive(Debug)]
 pub struct SaslSecret {
@@ -17,8 +17,8 @@ impl SaslSecret {
 
         // sasl_secret already includes 1 byte of data[1]
         let size = size_of::<sasl_secret>() + len - 1;
-        let layout = Layout::from_size_align(size, align_of::<sasl_secret>())
-            .expect("invalid layout");
+        let layout =
+            Layout::from_size_align(size, align_of::<sasl_secret>()).expect("invalid layout");
 
         unsafe {
             let ptr = alloc(layout) as *mut sasl_secret;
@@ -28,11 +28,7 @@ impl SaslSecret {
 
             (*ptr).len = len as c_ulong;
 
-            ptr::copy_nonoverlapping(
-                secret.as_ptr(),
-                (*ptr).data.as_mut_ptr(),
-                len,
-            );
+            ptr::copy_nonoverlapping(secret.as_ptr(), (*ptr).data.as_mut_ptr(), len);
             ptr
         }
     }
@@ -58,8 +54,7 @@ impl Drop for SaslSecret {
             let len = (*self.ptr).len as usize;
             let size = size_of::<sasl_secret>() + len - 1;
             let layout =
-                Layout::from_size_align(size, align_of::<sasl_secret>())
-                    .expect("invalid layout");
+                Layout::from_size_align(size, align_of::<sasl_secret>()).expect("invalid layout");
 
             dealloc(self.ptr as *mut u8, layout);
         }

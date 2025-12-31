@@ -1,15 +1,15 @@
-use crate::{SaslLogLevel, SaslStatus};
-use num_enum::TryFromPrimitive;
-use sasl2_sys::prelude::*;
-use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CStr, CString};
-use std::fmt::Debug;
-use std::{mem, ptr};
-use std::sync::Mutex;
-use bitflags::bitflags;
-use log::{error, trace};
 use crate::secret::SaslSecret;
 use crate::server::SaslSetFlags;
 use crate::traits::SaslConn;
+use crate::{SaslLogLevel, SaslStatus};
+use bitflags::bitflags;
+use log::{error, trace};
+use num_enum::TryFromPrimitive;
+use sasl2_sys::prelude::*;
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void};
+use std::fmt::Debug;
+use std::sync::Mutex;
+use std::{mem, ptr};
 
 #[derive(Debug, Clone, Copy)]
 #[repr(usize)]
@@ -23,13 +23,13 @@ pub enum SaslVerifyType {
 bitflags! {
     #[derive(Debug, Clone, Copy)]
     pub struct SaslCanonUserFlags: u32 {
-        const NONE = SASL_CU_NONE as u32;
-        const AUTHID = SASL_CU_AUTHID as u32;
-        const AUTHZID = SASL_CU_AUTHZID as u32;
-        const EXTERNALLY_VERIFIEDY = SASL_CU_EXTERNALLY_VERIFIED as u32;
-        const OVERRIDE = SASL_CU_OVERRIDE as u32;
-        const ASIS_MASK = SASL_CU_ASIS_MASK as u32;
-        const VERIFY_AGAINST_HASH = SASL_CU_VERIFY_AGAINST_HASH as u32;
+        const NONE = SASL_CU_NONE;
+        const AUTHID = SASL_CU_AUTHID;
+        const AUTHZID = SASL_CU_AUTHZID;
+        const EXTERNALLY_VERIFIEDY = SASL_CU_EXTERNALLY_VERIFIED;
+        const OVERRIDE = SASL_CU_OVERRIDE;
+        const ASIS_MASK = SASL_CU_ASIS_MASK;
+        const VERIFY_AGAINST_HASH = SASL_CU_VERIFY_AGAINST_HASH;
     }
 }
 
@@ -38,7 +38,7 @@ pub(crate) struct SaslCallbackContext<T> {
     context: *mut T,
     function: fn() -> c_int,
     strings: Mutex<Vec<CString>>,
-    secrets: Mutex<Vec<SaslSecret>>
+    secrets: Mutex<Vec<SaslSecret>>,
 }
 impl<T> SaslCallbackContext<T> {
     fn new(context: *mut T, function: fn() -> c_int) -> Self {
@@ -46,7 +46,7 @@ impl<T> SaslCallbackContext<T> {
             context,
             function,
             strings: Default::default(),
-            secrets: Default::default()
+            secrets: Default::default(),
         }
     }
 }
@@ -66,7 +66,8 @@ pub enum SaslCallback<T: Debug> {
     /// `Ok(None)`
     /// : Client cancel
     #[cfg(feature = "client")]
-    AuthName(Option<fn(context: &T) -> Result<Option<String>, SaslStatus>>) = SASL_CB_AUTHNAME as usize,
+    AuthName(Option<fn(context: &T) -> Result<Option<String>, SaslStatus>>) =
+        SASL_CB_AUTHNAME as usize,
 
     /// Client user identity to login as
     ///
@@ -94,7 +95,8 @@ pub enum SaslCallback<T: Debug> {
     /// : Client authentication name
     /// `Ok(None)`
     /// : Client cancel
-    Language(Option<fn(context: &T) -> Result<Option<String>, SaslStatus>>) = SASL_CB_LANGUAGE as usize,
+    Language(Option<fn(context: &T) -> Result<Option<String>, SaslStatus>>) =
+        SASL_CB_LANGUAGE as usize,
 
     /// Caller supplied client-nonce primarily for testing purposes
     ///
@@ -140,7 +142,16 @@ pub enum SaslCallback<T: Debug> {
     /// `Ok(None)`
     /// : User cancel
     #[cfg(feature = "client")]
-    EchoPrompt(Option<fn(context: &T, challenge: &str, prompt: &str, defresult: &str) -> Result<Option<String>, SaslStatus>>) = SASL_CB_ECHOPROMPT as usize,
+    EchoPrompt(
+        Option<
+            fn(
+                context: &T,
+                challenge: &str,
+                prompt: &str,
+                defresult: &str,
+            ) -> Result<Option<String>, SaslStatus>,
+        >,
+    ) = SASL_CB_ECHOPROMPT as usize,
 
     /// Prompt for input in response to a challenge.
     /// # Parameters
@@ -157,7 +168,16 @@ pub enum SaslCallback<T: Debug> {
     /// `Ok(None)`
     /// : User cancel
     #[cfg(feature = "client")]
-    NoEchoPrompt(Option<fn(context: &T, challenge: &str, prompt: &str, defresult: &str) -> Result<Option<String>, SaslStatus>>) = SASL_CB_NOECHOPROMPT as usize,
+    NoEchoPrompt(
+        Option<
+            fn(
+                context: &T,
+                challenge: &str,
+                prompt: &str,
+                defresult: &str,
+            ) -> Result<Option<String>, SaslStatus>,
+        >,
+    ) = SASL_CB_NOECHOPROMPT as usize,
 
     /// Prompt (or autoselect) the realm to do authentication in.
     ///
@@ -175,7 +195,9 @@ pub enum SaslCallback<T: Debug> {
     /// `Ok(None)`
     /// : Attempt authentication in `""`
     #[cfg(feature = "client")]
-    GetRealm(Option<fn(context: &T, avail_realms: Vec<&str>) -> Result<Option<String>, SaslStatus>>) = SASL_CB_GETREALM as usize,
+    GetRealm(
+        Option<fn(context: &T, avail_realms: Vec<&str>) -> Result<Option<String>, SaslStatus>>,
+    ) = SASL_CB_GETREALM as usize,
 
     /// end of list
     ListEnd = SASL_CB_LIST_END as usize,
@@ -203,7 +225,15 @@ pub enum SaslCallback<T: Debug> {
     ///
     /// [`SaslStatus::Fail`]
     /// : Error
-    GetOpt(Option<fn(context: &T, plugin: Option<&str>, option: &str) -> Result<Option<String>, SaslStatus>>) = SASL_CB_GETOPT as usize,
+    GetOpt(
+        Option<
+            fn(
+                context: &T,
+                plugin: Option<&str>,
+                option: &str,
+            ) -> Result<Option<String>, SaslStatus>,
+        >,
+    ) = SASL_CB_GETOPT as usize,
 
     /// Logging callback -- this allows plugins and the middleware to log operations they perform.
     ///
@@ -223,7 +253,8 @@ pub enum SaslCallback<T: Debug> {
     ///
     /// [`SaslStatus::Fail`]
     /// : Error
-    Log(Option<fn(context: &T, level: SaslLogLevel, message: &str) -> SaslStatus>) = SASL_CB_LOG as usize,
+    Log(Option<fn(context: &T, level: SaslLogLevel, message: &str) -> SaslStatus>) =
+        SASL_CB_LOG as usize,
 
     /// GetPath callback -- this allows applications to specify the colon-separated path to search
     /// for plugins (by default, taken from an implementation-specific location).
@@ -264,20 +295,53 @@ pub enum SaslCallback<T: Debug> {
     ///
     /// [`SaslStatus::Fail`]
     /// : error
-    VerifyFile(Option<fn(context: &T, file: &str, type_: SaslVerifyType) -> SaslStatus>) = SASL_CB_VERIFYFILE as usize,
+    VerifyFile(Option<fn(context: &T, file: &str, type_: SaslVerifyType) -> SaslStatus>) =
+        SASL_CB_VERIFYFILE as usize,
     #[cfg(feature = "server")]
-    GetConfPath(Option<fn(context: &T) -> Result<String, SaslStatus>>) = SASL_CB_GETCONFPATH as usize,
+    GetConfPath(Option<fn(context: &T) -> Result<String, SaslStatus>>) =
+        SASL_CB_GETCONFPATH as usize,
     #[cfg(feature = "server")]
     ProxyPolicy = SASL_CB_PROXY_POLICY as usize,
     #[cfg(feature = "server")]
-    ServerUserDBCheckPass(Option<fn(conn: &dyn SaslConn, context: &T, user: &str, pass: &str, /* todo: propctx */) -> SaslStatus>) = SASL_CB_SERVER_USERDB_CHECKPASS as usize,
+    ServerUserDBCheckPass(
+        Option<
+            fn(
+                conn: &dyn SaslConn,
+                context: &T,
+                user: &str,
+                pass: &str, /* todo: propctx */
+            ) -> SaslStatus,
+        >,
+    ) = SASL_CB_SERVER_USERDB_CHECKPASS as usize,
     #[cfg(feature = "server")]
-    ServerUserDBSetPass(Option<fn(conn: &dyn SaslConn, context: &T, user: &str, pass: &str, /* todo: propctx */flags: SaslSetFlags)>) = SASL_CB_SERVER_USERDB_SETPASS as usize,
+    ServerUserDBSetPass(
+        Option<
+            fn(
+                conn: &dyn SaslConn,
+                context: &T,
+                user: &str,
+                pass: &str,
+                /* todo: propctx */ flags: SaslSetFlags,
+            ),
+        >,
+    ) = SASL_CB_SERVER_USERDB_SETPASS as usize,
     #[cfg(feature = "server")]
-    CanonUser(Option<fn(conn: &dyn SaslConn, context: &T, in_: &str, realm: &str) -> Result<String, SaslStatus>>) = SASL_CB_CANON_USER as usize,
+    CanonUser(
+        Option<
+            fn(
+                conn: &dyn SaslConn,
+                context: &T,
+                in_: &str,
+                realm: &str,
+            ) -> Result<String, SaslStatus>,
+        >,
+    ) = SASL_CB_CANON_USER as usize,
 }
 impl<T: Debug> SaslCallback<T> {
-    pub(crate) fn into_c(self, ctx: *mut T) -> (sasl_callback_t, Option<*mut SaslCallbackContext<T>>) {
+    pub(crate) fn into_c(
+        self,
+        ctx: *mut T,
+    ) -> (sasl_callback_t, Option<*mut SaslCallbackContext<T>>) {
         match self {
             SaslCallback::Log(cb) => cb.map(|cb| {
                 let (wrapper, cb) = unsafe {
@@ -476,21 +540,18 @@ fn blank_callback(t: SaslCallbackType) -> sasl_callback_t {
 
 pub(crate) fn callbacks_c<T: Debug>(
     callbacks: Vec<SaslCallback<T>>,
-    context: *mut T
+    context: *mut T,
 ) -> (Vec<sasl_callback_t>, Vec<*mut SaslCallbackContext<T>>) {
-    let (mut callbacks, contexts): (Vec<sasl_callback_t>, Vec<Option<*mut SaslCallbackContext<T>>>) = callbacks
-        .into_iter()
-        .map(|c| c.into_c(context.clone()))
-        .unzip();
+    let (mut callbacks, contexts): (
+        Vec<sasl_callback_t>,
+        Vec<Option<*mut SaslCallbackContext<T>>>,
+    ) = callbacks.into_iter().map(|c| c.into_c(context)).unzip();
     callbacks.push(sasl_callback_t {
         id: SASL_CB_LIST_END,
         proc_: None,
-        context: ptr::null_mut()
+        context: ptr::null_mut(),
     });
-    let contexts = contexts
-        .into_iter()
-        .flatten()
-        .collect();
+    let contexts = contexts.into_iter().flatten().collect();
     (callbacks, contexts)
 }
 
@@ -510,20 +571,24 @@ unsafe extern "C" fn log<T>(context: *mut c_void, level: c_int, message: *const 
             match CStr::from_ptr(message).to_str() {
                 Ok(m) => m,
                 Err(_) => return SASL_FAIL as c_int,
-            }
+            },
         )
     };
 
     unsafe {
-        let function = mem::transmute::<
-            fn() -> c_int,
-            fn(&T, SaslLogLevel, &str) -> SaslStatus,
-        >(callback.function);
+        let function = mem::transmute::<fn() -> c_int, fn(&T, SaslLogLevel, &str) -> SaslStatus>(
+            callback.function,
+        );
         function(&*callback.context, level, message) as c_int
     }
 }
 
-unsafe extern "C" fn simple<T>(context: *mut c_void, id: c_int, result: *mut *const c_char, len: *mut c_uint) -> c_int {
+unsafe extern "C" fn simple<T>(
+    context: *mut c_void,
+    id: c_int,
+    result: *mut *const c_char,
+    len: *mut c_uint,
+) -> c_int {
     trace!("callback::simple");
     if context.is_null() {
         return SASL_FAIL as c_int;
@@ -531,12 +596,10 @@ unsafe extern "C" fn simple<T>(context: *mut c_void, id: c_int, result: *mut *co
 
     let callback = unsafe { &*(context as *mut SaslCallbackContext<T>) };
 
-
     let res = unsafe {
-        let function = mem::transmute::<
-            fn() -> c_int,
-            fn(&T) -> Result<Option<String>, SaslStatus>,
-        >(callback.function);
+        let function = mem::transmute::<fn() -> c_int, fn(&T) -> Result<Option<String>, SaslStatus>>(
+            callback.function,
+        );
         match function(&*callback.context) {
             Ok(res) => res,
             Err(e) => return e as c_int,
@@ -559,13 +622,18 @@ unsafe extern "C" fn simple<T>(context: *mut c_void, id: c_int, result: *mut *co
             }
         };
     } else {
-        unsafe {*result = ptr::null()};
+        unsafe { *result = ptr::null() };
     }
 
     SaslStatus::Ok as c_int
 }
 
-unsafe extern "C" fn get_secret<T>(conn: *mut sasl_conn_t, context: *mut c_void, id: c_int, psecret: *mut *mut sasl_secret_t) -> c_int {
+unsafe extern "C" fn get_secret<T>(
+    conn: *mut sasl_conn_t,
+    context: *mut c_void,
+    id: c_int,
+    psecret: *mut *mut sasl_secret_t,
+) -> c_int {
     trace!("callback::get_secret");
     if context.is_null() {
         return SASL_FAIL as c_int;
@@ -573,12 +641,10 @@ unsafe extern "C" fn get_secret<T>(conn: *mut sasl_conn_t, context: *mut c_void,
 
     let callback = unsafe { &*(context as *mut SaslCallbackContext<T>) };
 
-
     let res = unsafe {
-        let function = mem::transmute::<
-            fn() -> c_int,
-            fn(&T) -> Result<Option<String>, SaslStatus>,
-        >(callback.function);
+        let function = mem::transmute::<fn() -> c_int, fn(&T) -> Result<Option<String>, SaslStatus>>(
+            callback.function,
+        );
         match function(&*callback.context) {
             Ok(res) => res,
             Err(e) => return e as c_int,
@@ -596,18 +662,28 @@ unsafe extern "C" fn get_secret<T>(conn: *mut sasl_conn_t, context: *mut c_void,
         match callback.secrets.lock() {
             Ok(mut g) => g.push(secret),
             Err(e) => {
-                error!("callback::get_secret Failed to lock callback context: {}", e);
+                error!(
+                    "callback::get_secret Failed to lock callback context: {}",
+                    e
+                );
                 return SaslStatus::Fail as c_int;
             }
         };
     } else {
-        unsafe { *psecret = ptr::null_mut(); }
+        unsafe {
+            *psecret = ptr::null_mut();
+        }
     }
 
     SaslStatus::Ok as c_int
 }
 
-unsafe extern "C" fn get_realm<T>(context: *mut c_void, id: c_int, availrealms: *mut *const c_char, result: *mut *const c_char) -> c_int {
+unsafe extern "C" fn get_realm<T>(
+    context: *mut c_void,
+    id: c_int,
+    availrealms: *mut *const c_char,
+    result: *mut *const c_char,
+) -> c_int {
     trace!("callback::get_realm");
     if context.is_null() {
         return SASL_FAIL as c_int;
@@ -615,14 +691,13 @@ unsafe extern "C" fn get_realm<T>(context: *mut c_void, id: c_int, availrealms: 
 
     let mut realms = vec![];
     while !availrealms.is_null() {
-        match unsafe {CStr::from_ptr(*availrealms)}.to_str() {
+        match unsafe { CStr::from_ptr(*availrealms) }.to_str() {
             Ok(r) => realms.push(r),
             Err(e) => error!("callback::get_realm Failed to parse availrealm: {}", e),
         };
     }
 
     let callback = unsafe { &*(context as *mut SaslCallbackContext<T>) };
-
 
     let res = unsafe {
         let function = mem::transmute::<
@@ -648,7 +723,7 @@ unsafe extern "C" fn get_realm<T>(context: *mut c_void, id: c_int, availrealms: 
             }
         };
     } else {
-        unsafe {*result = ptr::null()};
+        unsafe { *result = ptr::null() };
     }
 
     SaslStatus::Ok as c_int

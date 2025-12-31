@@ -28,63 +28,68 @@ fn complete_test() {
     let server_context = String::from("server context");
     let client_context = String::from("client context");
 
-    let server = SaslServer::new(
-        callbacks.clone(),
-        server_context.clone(),
-        "test"
-    ).expect("Couldn't create server");
+    let server = SaslServer::new(callbacks.clone(), server_context.clone(), "test")
+        .expect("Couldn't create server");
 
-    let client = SaslClient::new(
-        callbacks.clone(),
-        client_context.clone(),
-    ).expect("Couldn't create client");
+    let client =
+        SaslClient::new(callbacks.clone(), client_context.clone()).expect("Couldn't create client");
 
-    let s_conn = server.new_conn(
-        "test",
-        SaslServerConnParams {
-            realm: Some(String::from("test")),
-            ..Default::default()
-        },
-        server_context.clone(),
-        callbacks.clone(),
-    ).expect("Couldn't create server connection");
+    let s_conn = server
+        .new_conn(
+            "test",
+            SaslServerConnParams {
+                realm: Some(String::from("test")),
+                ..Default::default()
+            },
+            server_context.clone(),
+            callbacks.clone(),
+        )
+        .expect("Couldn't create server connection");
 
-    assert!(s_conn.set_pass("test", Some("pass"), None, SaslSetFlags::empty()).is_ok());
+    assert!(
+        s_conn
+            .set_pass("test", Some("pass"), None, SaslSetFlags::empty())
+            .is_ok()
+    );
 
-    let c_conn = client.new_conn(
-        "test",
-        Default::default(),
-        Some(callbacks.clone()),
-        client_context
-    ).expect("Couldn't create client connection");
+    let c_conn = client
+        .new_conn(
+            "test",
+            Default::default(),
+            Some(callbacks.clone()),
+            client_context,
+        )
+        .expect("Couldn't create client connection");
 
-    let (mech, _) = s_conn.list_mechs(None, "", " ", "").expect("Couldn't get mech");
+    let (mech, _) = s_conn
+        .list_mechs(None, "", " ", "")
+        .expect("Couldn't get mech");
 
     let start = match c_conn.start(&mech) {
         SaslOutcome::Ok(Some((d, m))) => s_conn.start(&m, Some(&d)),
         SaslOutcome::Continue((d, m)) => s_conn.start(&m, Some(&d)),
-        o => panic!("Unexpected outcome: {:?}", o)
+        o => panic!("Unexpected outcome: {:?}", o),
     };
 
     let mut c_data = match start {
         SaslOutcome::Continue(d) => d,
         SaslOutcome::Ok(Some(d)) => d,
         SaslOutcome::Ok(None) => return,
-        o => panic!("Unexpected outcome: {:?}", o)
+        o => panic!("Unexpected outcome: {:?}", o),
     };
-    let mut s_data ;
+    let mut s_data;
     loop {
         s_data = match c_conn.step(&c_data) {
             SaslOutcome::Continue(d) => d,
             SaslOutcome::Ok(Some(d)) => d,
             SaslOutcome::Ok(None) => break,
-            o => panic!("Unexpected outcome: {:?}", o)
+            o => panic!("Unexpected outcome: {:?}", o),
         };
         c_data = match s_conn.step(&s_data) {
             SaslOutcome::Continue(d) => d,
             SaslOutcome::Ok(Some(d)) => d,
             SaslOutcome::Ok(None) => break,
-            o => panic!("Unexpected outcome: {:?}", o)
+            o => panic!("Unexpected outcome: {:?}", o),
         };
     }
 }

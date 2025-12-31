@@ -3,22 +3,22 @@ extern crate core;
 pub mod callback;
 #[cfg(feature = "client")]
 pub mod client;
+pub(crate) mod secret;
 #[cfg(feature = "server")]
 pub mod server;
-pub mod utils;
-pub mod traits;
-pub(crate) mod secret;
 #[cfg(test)]
 mod testing;
+pub mod traits;
+pub mod utils;
 
+use crate::client::SaslInteract;
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use sasl2_sys::prelude::*;
 use std::collections::BTreeMap;
-use std::ffi::{CString, c_char, CStr};
+use std::ffi::{CStr, CString, c_char};
 use std::fmt::Display;
 use std::ptr;
 use strum::Display;
-use crate::client::SaslInteract;
 
 /// Outcomes of the step and start functions for [`server::SaslClient`] and [`server::SaslServer`]
 /// respectively
@@ -142,7 +142,7 @@ impl Display for SaslStatus {
         let out_lang = ptr::null_mut();
         let s = unsafe { CStr::from_ptr(sasl_errstring(*self as i32, ptr::null(), out_lang)) };
 
-        write!(f, "{}", s.to_string_lossy().to_string())
+        write!(f, "{}", s.to_string_lossy())
     }
 }
 impl SaslStatus {
@@ -169,15 +169,14 @@ impl SaslStatus {
         let mut outlang_ptr: *const c_char = ptr::null();
 
         let (out, out_lang) = unsafe {
-            let out = CStr::from_ptr(sasl_errstring(
-                *self as i32,
-                ptr,
-                &mut outlang_ptr,
-            ));
+            let out = CStr::from_ptr(sasl_errstring(*self as i32, ptr, &mut outlang_ptr));
             (out, CStr::from_ptr(outlang_ptr))
         };
 
-        (out.to_string_lossy().to_string(), out_lang.to_string_lossy().to_string())
+        (
+            out.to_string_lossy().to_string(),
+            out_lang.to_string_lossy().to_string(),
+        )
     }
     /// Checks if status is `SaslStatus::Ok`
     /// # Returns
@@ -187,10 +186,7 @@ impl SaslStatus {
     /// `false`
     /// : Is not `SaslStatus::Ok`
     pub fn is_ok(&self) -> bool {
-        match self {
-            SaslStatus::Ok => true,
-            _ => false,
-        }
+        matches!(self, SaslStatus::Ok)
     }
 }
 
@@ -212,22 +208,22 @@ bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct SaslSec: u32 {
         /// don't permit mechanisms susceptible to simple passive attack (e.g., PLAIN, LOGIN)
-        const NOPLAINTEXT = SASL_SEC_NOPLAINTEXT as u32;
+        const NOPLAINTEXT = SASL_SEC_NOPLAINTEXT;
         /// protection from active (non-dictionary) attacks during authentication exchange.
         /// Authenticates server.
-        const NOACTIVE = SASL_SEC_NOACTIVE as u32;
+        const NOACTIVE = SASL_SEC_NOACTIVE;
         /// don't permit mechanisms susceptible to passive dictionary attack
-        const NODICTIONARY  = SASL_SEC_NODICTIONARY as u32;
+        const NODICTIONARY  = SASL_SEC_NODICTIONARY;
         /// require forward secrecy between sessions (breaking one won't help break next)
-        const FORWARD_SECRECY = SASL_SEC_FORWARD_SECRECY as u32;
+        const FORWARD_SECRECY = SASL_SEC_FORWARD_SECRECY;
         /// don't permit mechanisms that allow anonymous login
-        const NOANONYMOUS = SASL_SEC_NOANONYMOUS as u32;
+        const NOANONYMOUS = SASL_SEC_NOANONYMOUS;
         /// require mechanisms which pass client credentials, and allow mechanisms which can pass
         /// credentials to do so
-        const PASS_CREDENTIALS = SASL_SEC_PASS_CREDENTIALS as u32;
+        const PASS_CREDENTIALS = SASL_SEC_PASS_CREDENTIALS;
         /// require mechanisms which provide mutual authentication
-        const MUTUAL_AUTH = SASL_SEC_MUTUAL_AUTH as u32;
-        const MAXIMUM = SASL_SEC_MAXIMUM as u32;
+        const MUTUAL_AUTH = SASL_SEC_MUTUAL_AUTH;
+        const MAXIMUM = SASL_SEC_MAXIMUM;
     }
 }
 
