@@ -26,40 +26,43 @@ pub struct SaslClient<T>(Arc<SaslClientInner<T>>);
 #[derive(Debug)]
 pub struct SaslInteract<'a, T, C> {
     conn: &'a SaslClientConn<T, C>,
-    interact: &'a mut sasl_interact_t,
+    interact: *mut sasl_interact_t,
 }
 impl<T, C> SaslInteract<'_, T, C> {
     pub fn id(&self) -> SaslCallbackType {
-        SaslCallbackType::from_bits_retain(self.interact.id as u32)
+        unsafe { SaslCallbackType::from_bits_retain((*self.interact).id as u32) }
     }
     pub fn challenge(&self) -> String {
-        unsafe { CStr::from_ptr(self.interact.challenge) }
+        unsafe { CStr::from_ptr((*self.interact).challenge) }
             .to_string_lossy()
             .into_owned()
     }
     pub fn prompt(&self) -> String {
-        unsafe { CStr::from_ptr(self.interact.prompt) }
+        unsafe { CStr::from_ptr((*self.interact).prompt) }
             .to_string_lossy()
             .into_owned()
     }
     pub fn default_result(&self) -> String {
-        unsafe { CStr::from_ptr(self.interact.prompt) }
+        unsafe { CStr::from_ptr((*self.interact).prompt) }
             .to_string_lossy()
             .into_owned()
     }
-    pub fn result<'a>(&self) -> Option<&'a str> {
-        if self.interact.result.is_null() {
-            return None;
-        }
+    pub unsafe fn result<'a>(&self) -> Option<&'a str> {
         unsafe {
-            CStr::from_ptr(self.interact.result as *mut c_char)
+            if (*self.interact).result.is_null() {
+                return None;
+            }
+            CStr::from_ptr((*self.interact).result as *mut c_char)
                 .to_str()
                 .ok()
         }
     }
-    pub fn set_result(&mut self, result: &str) {
+    pub unsafe fn set_result(&mut self, result: &str) {
         let s = CString::new(result).unwrap();
-        self.interact.len = result.len() as u32;
+        unsafe {
+            (*self.interact).len = result.len() as u32;
+            (*self.interact).result = s.as_ref().as_ptr() as *mut _;
+        }
         self.conn
             .strings
             .lock()
@@ -170,6 +173,7 @@ impl<T: Debug + Clone> SaslClient<T> {
                 conn,
                 _callbacks: callbacks,
                 contexts,
+                interacts: ptr::null_mut(),
                 strings: Mutex::new(strings),
             }),
             e => {
@@ -211,6 +215,7 @@ pub struct SaslClientConn<T, C> {
     context: *mut C,
     contexts: Vec<*mut SaslCallbackContext<C>>,
     _callbacks: Vec<sasl_callback_t>,
+    interacts: *mut sasl_interact_t,
     conn: *mut sasl_conn_t,
     strings: Mutex<Vec<CString>>,
 }
@@ -245,20 +250,20 @@ impl<T: Clone, C> SaslClientConn<T, C> {
     ///   if `None`, then discard cached info and retry last mech
     /// # Returns
     /// ``
-    pub fn start(&'_ self, mech_list: &str) -> SaslOutcome<'_, (Vec<u8>, String), T, C> {
+    pub fn start(&mut self, mech_list: &str) -> SaslOutcome<'_, (Vec<u8>, Option<String>), T, C> {
+        trace!("SaslClientConn::start");
         let mech_list = CString::new(mech_list).unwrap();
 
         let mut out: *const c_char = ptr::null();
         let mut out_len: u32 = 0;
 
         let mut mech: *const c_char = ptr::null_mut();
-        let mut interact: *mut sasl_interact_t = ptr::null_mut();
 
         let code = unsafe {
             sasl_client_start(
                 self.conn,
                 mech_list.as_ptr(),
-                &mut interact as *mut *mut sasl_interact_t,
+                &mut self.interacts,
                 &mut out as *mut *const c_char,
                 &mut out_len as *mut u32,
                 &mut mech as *mut *const c_char,
@@ -266,33 +271,48 @@ impl<T: Clone, C> SaslClientConn<T, C> {
         };
 
         let mut interacts = vec![];
-        while !interact.is_null() {
-            interacts.push(SaslInteract {
-                conn: self,
-                interact: unsafe { interact.as_mut().unwrap() },
-            });
+        if !self.interacts.is_null() {
+            unsafe {
+                let mut interacts_ptr = self.interacts;
+                while !interacts_ptr.is_null() && (*interacts_ptr).id != SASL_CB_LIST_END {
+                    interacts.push(SaslInteract {
+                        conn: self,
+                        interact: interacts_ptr,
+                    });
+                    interacts_ptr = interacts_ptr.offset(1);
+                }
+            }
         }
 
         match SaslStatus::try_from_primitive(code as isize).expect("invalid SASL outcome") {
             SaslStatus::Ok => {
+                trace!("SaslClientConn::start: Ok");
                 if out.is_null() {
                     SaslOutcome::Ok(None)
                 } else {
                     SaslOutcome::Ok(Some(unsafe {
                         (
                             slice::from_raw_parts(out as *const u8, out_len as usize).to_vec(),
-                            CStr::from_ptr(mech).to_str().unwrap().to_owned(),
+                            if !mech.is_null() {
+                                Some(CStr::from_ptr(mech).to_str().unwrap().to_owned())
+                            } else { None },
                         )
                     }))
                 }
             }
             SaslStatus::Continue => SaslOutcome::Continue(unsafe {
+                trace!("SaslClientConn::start: Continue");
                 (
                     slice::from_raw_parts(out as *const u8, out_len as usize).to_vec(),
-                    CStr::from_ptr(mech).to_str().unwrap().to_owned(),
+                    if !mech.is_null() {
+                        Some(CStr::from_ptr(mech).to_str().unwrap().to_owned())
+                    } else { None },
                 )
             }),
-            SaslStatus::Interact => SaslOutcome::Interact(interacts),
+            SaslStatus::Interact => {
+                trace!("SaslClientConn::start: Interact");
+                SaslOutcome::Interact(interacts)
+            },
             e => SaslOutcome::Error(e),
         }
     }
@@ -303,19 +323,18 @@ impl<T: Clone, C> SaslClientConn<T, C> {
     /// : The server message received by the client
     /// # Returns
     ///
-    pub fn step(&'_ self, data: &[u8]) -> SaslOutcome<'_, Vec<u8>, T, C> {
+    pub fn step(&'_ mut self, data: &[u8]) -> SaslOutcome<'_, Vec<u8>, T, C> {
         let data = nul_terminated(data);
         let data_len = data.len() - 1;
         let data_ptr = data.as_ptr() as *const c_char;
         let mut out: *const c_char = ptr::null();
         let mut out_len: u32 = 0;
-        let mut interact: *mut sasl_interact_t = ptr::null_mut();
         let code = unsafe {
             sasl_client_step(
                 self.conn,
                 data_ptr,
                 data_len as u32,
-                &mut interact as *mut *mut sasl_interact_t,
+                &mut self.interacts as *mut *mut sasl_interact_t,
                 &mut out as *mut *const c_char,
                 &mut out_len as *mut u32,
             )
@@ -507,7 +526,7 @@ mod tests {
                 (),
             )
             .expect("failed to create SASL connection");
-        let conn = client
+        let mut conn = client
             .new_conn(
                 "test",
                 SaslClientConnParams {
@@ -540,5 +559,45 @@ mod tests {
             }
             e => panic!("Expected Continue, got '{:?}'", e),
         };
+    }
+
+    #[test]
+    fn test_client_interact() {
+        let callbacks = vec![SaslCallback::Log(Some(log)),
+                             SaslCallback::User(None),
+                             SaslCallback::AuthName(None),
+                             SaslCallback::GetRealm(None),
+                             SaslCallback::Pass(None)];
+
+        let client = SaslClient::new(callbacks.clone(), ())
+            .expect("Failed to create SASL client");
+
+        let mut conn = client
+            .new_conn("test", SaslClientConnParams::default(), Some(callbacks.clone()), ())
+            .expect("failed to create SASL connection");
+
+        let test = String::from("test");
+        let mut interacts = match conn.start("PLAIN") {
+            SaslOutcome::Interact(i) => i,
+            e => panic!("Expected Interact, got '{:?}'", e),
+        };
+        loop {
+            for interact in &mut interacts {
+                unsafe { interact.set_result(&test) }
+            }
+            interacts = match conn.start("PLAIN") {
+                SaslOutcome::Interact(i) => i,
+                SaslOutcome::Ok(Some((d, m))) => {
+                    eprintln!("Data: {:?}, mech: {:?}", String::from_utf8_lossy(&d), m);
+                    break;
+                },
+                SaslOutcome::Ok(None) => break,
+                SaslOutcome::Continue((d, mech)) => {
+                    eprintln!("Data: {}, mech: {:?}", String::from_utf8_lossy(&d), mech);
+                    break;
+                },
+                SaslOutcome::Error(e) => panic!("Encountered error, got '{:?}'", e),
+            };
+        }
     }
 }

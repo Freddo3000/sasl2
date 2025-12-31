@@ -52,7 +52,7 @@ fn complete_test() {
             .is_ok()
     );
 
-    let c_conn = client
+    let mut c_conn = client
         .new_conn(
             "test",
             Default::default(),
@@ -66,8 +66,8 @@ fn complete_test() {
         .expect("Couldn't get mech");
 
     let start = match c_conn.start(&mech) {
-        SaslOutcome::Ok(Some((d, m))) => s_conn.start(&m, Some(&d)),
-        SaslOutcome::Continue((d, m)) => s_conn.start(&m, Some(&d)),
+        SaslOutcome::Ok(Some((d, m))) => s_conn.start(&m.unwrap(), Some(&d)),
+        SaslOutcome::Continue((d, m)) => s_conn.start(&m.unwrap(), Some(&d)),
         o => panic!("Unexpected outcome: {:?}", o),
     };
 
